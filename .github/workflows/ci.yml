@@ -33,7 +33,7 @@ jobs:
       - name: Check the shell and Python scripts
         run: |
           shellcheck --severity=warning sentinel/*.sh handler/test.sh test/*.sh
-          python3 -m py_compile sentinel/*.py test/*.py deploy/*.py
+          python3 -m py_compile sentinel/*.py test/*.py deploy/*.py docs/diagrams/*.py
 
       - name: Test the handler
         run: sh handler/test.sh
