@@ -6,14 +6,15 @@ Ethereum RPC, the application's address and a URL to the application's template.
 
 | Piece | What it does | State |
 |---|---|---|
-| crisium, as a sentinel | Replays every epoch from the chain, computes the honest claims itself and reports anomalies | Runs today |
-| Anomaly handler (`handler/`) | Turns each anomaly into a JSON-lines log entry and an optional Discord or Slack alert | Runs today |
-| `chainwatch` | Watches crisium's RPC (head age, a second RPC) and the defenders' balances | Runs today |
-| Voucher rules (`voucherwatch`) | Applies an application's rules file to the vouchers a rollups node serves | Runs today, when a rules file is given |
+| crisium, as a sentinel | Replays every epoch from the chain, computes the honest claims itself and reports anomalies | Implemented |
+| Anomaly handler (`handler/`) | Turns each anomaly into a JSON-lines log entry and an optional Discord or Slack alert | Implemented |
+| `chainwatch` | Watches crisium's RPC (head age, a second RPC) and the defenders' balances | Implemented |
+| Voucher rules (`voucherwatch`) | Applies an application's rules file to the vouchers a rollups node serves | Implemented; runs when a rules file is given |
 | Node check | Compares a rollups node with the chain and the replay | To be implemented |
 
 What needs the replay or the tournament state belongs in crisium. What needs only the chain, a node or
-logs is a service here.
+logs is a service here. [docs/design.md](docs/design.md) has the diagrams of the stack and the reasons for
+its shape.
 
 The sentinel signs nothing and needs no key. crisium does not talk to a rollups node or a sling: it reads
 only `eth_*` methods from the RPC. That keeps it independent of the validators it watches. The voucher
@@ -365,6 +366,7 @@ Manager. Run one task per application and never two against the same volume.
 | `test/e2e-test.sh` | The image as a sentinel against a local anvil: start, inputs, an alarm, a wrong template (needs docker, foundry, `python3`) |
 | `test/fetch-dave-devnet.sh` | Downloads the anvil state of the Dave release crisium pins, for the two tests above (needs `gh`) |
 | `deploy/bundle.py` | Makes a release's deploy bundle |
+| `docs/design.md`, `docs/diagrams/` | The design of the stack, with its diagrams and the script that generates them |
 | `.github/workflows/` | `ci.yml` on every push to `main` and pull request; `release.yml` on a `v*` tag |
 | `compose.yaml`, `.env.example` | Docker Compose deployment |
 | `deploy/fly/fly.toml` | Fly.io deployment |
