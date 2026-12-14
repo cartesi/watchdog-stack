@@ -64,6 +64,16 @@ assert "Not signable alone" in s["description"], "signable note"
 assert any(e["color"] == 0xF08C2B for e in emb) and any(e["color"] == 0xF2C94C for e in emb), "operator/warn colors"
 compact = [e for e in emb if e["color"] != 0xE24B4A]
 assert all("crisium message" not in [f["name"] for f in e["fields"]] for e in compact), "compact layout"
+# The chain and voucher cards say what was found: two rules broken by one voucher give two different cards.
+def card(title):
+    return {f["name"]: f["value"] for f in [e for e in emb if title in e["title"]][0]["fields"]}
+v = card("voucher rule broken")
+assert v["Rule"] == "`destination`" and v["Detail"].endswith("not an allowed destination"), v
+assert "rule destination" not in v["Detail"] and not v["Detail"].startswith("at epoch"), v
+assert "300 s old" in card("rpc stale")["Detail"], card("rpc stale")
+assert "holds 0.01 ETH" in card("signer low balance")["Detail"]
+assert card("some future kind")["Detail"] == "at epoch 9", "an unknown kind shows its message"
+assert "Detail" not in card("sentry claim missing"), "crisium's own kinds stay compact"
 print("embeds ok:", len(emb), "posts;", len(g), "guardian")
 PY
 echo "all ok"

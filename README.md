@@ -25,7 +25,9 @@ rules are the one piece that reads a rollups node, and only when you turn them o
 These are crisium's anomalies. The handler adds a severity, the recipients, a summary and a suggested
 action to each. On the webhook, each alarm is a colored embed (Discord) or attachment (Slack):
 - **guardian** (red): every field, the full hashes and crisium's raw message;
-- **operator** (orange) and **warn** (yellow): a compact card with short hashes and the next step;
+- **operator** (orange) and **warn** (yellow): a compact card with short hashes and the next step. The
+  chain and voucher alarms also show what was found (which rule, how much, which host), so two rules
+  broken by one voucher give two different cards;
 - **self** (gray): log only, unless `CRISIUM_ALERTS_WEBHOOK_MIN=self`.
 
 | Situation | Anomaly |
