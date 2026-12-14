@@ -266,6 +266,7 @@ local function parse(message)
     s.nonce = message:match("nonce (%d+)")
     s.sentry = message:match("sentry (0x%x+)")
     s.signer = message:match("signer (0x%x+)")
+    s.rule = message:match("%(rule ([%w_%.]+)%)%s*$")
     local hashes = {}
     for h in message:gmatch(HASH) do
         hashes[#hashes + 1] = h
@@ -274,6 +275,21 @@ local function parse(message)
         s.hashes = hashes
     end
     return s
+end
+
+-- The chain and voucher checks report in a sentence (which rule, how much, which host, how far behind)
+-- that the parsed fields do not carry. Their compact card shows it, and so does the card of a kind this
+-- table does not know, whose message is all there is.
+local DETAIL = {
+    rpc_unreachable = true, rpc_stale = true, rpc_behind = true, signer_low_balance = true,
+    voucher_rule_broken = true, voucher_source_failed = true,
+}
+
+-- The message without what the card already shows in fields: the leading "at epoch 8, input 3: " and
+-- the trailing "(rule NAME)".
+local function detail_of(message)
+    local d = message:match("^at [^:]-: (.+)$") or message
+    return (d:gsub("%s*%(rule [%w_%.]+%)%s*$", ""))
 end
 
 -- Subject for deduplication: the message with block numbers removed, so the same job reported again
@@ -377,6 +393,7 @@ local function fields_of(alarm, full)
     add("Epoch", s.epoch, true)
     add("Input", s.input, true)
     add("Output", s.output, true)
+    add("Rule", s.rule and ("`" .. s.rule .. "`"), true)
     local block_label = ({ deadline_near = "Window closes", missed_deadline = "Window closed",
         stalled_action = "Due since" })[alarm.kind] or "Block"
     add(block_label, s.block and ("block " .. s.block), true)
@@ -395,6 +412,9 @@ local function fields_of(alarm, full)
         else
             add(name, "`" .. short_hash(h) .. "`", true)
         end
+    end
+    if not full and (DETAIL[alarm.kind] or not alarm.known_kind) then
+        add("Detail", detail_of(alarm.message), false)
     end
     add("Next step", alarm.action, false)
     if full then
