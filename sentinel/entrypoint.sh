@@ -51,6 +51,24 @@ if [ ! -f "$template/config.json" ] || [ "$(cat "$DATA_DIR/template.source" 2>/d
     printf '%s' "$source_id" > "$DATA_DIR/template.source"
 fi
 
+# crisium's state directory (--state) holds only what crisium writes: each open epoch's machine, trees and
+# progress. A crisium commit does not always read what another wrote: it stops with "unsupported epoch state
+# version". So a changed crisium starts from the checkpoints, which are kept: it runs the open epoch's inputs
+# again and reports the anomalies that are still there again. A volume with state and no record of the
+# commit was written before this check existed. An image built without CRISIUM_COMMIT skips the check.
+crisium_id="${CRISIUM_COMMIT:-unknown}"
+state_id=$(cat "$DATA_DIR/state.crisium" 2>/dev/null || true)
+if [ "$crisium_id" != unknown ] && [ "$state_id" != "$crisium_id" ]; then
+    if [ -n "$(ls -A "$state")" ]; then
+        log "crisium changed (${state_id:-not recorded} -> $crisium_id): clearing its state, keeping the checkpoints"
+        rm -rf "$state"
+        mkdir -p "$state"
+    fi
+    # What the --status-file of earlier releases left; nothing reads it now.
+    rm -f "$DATA_DIR/status.json"
+    printf '%s' "$crisium_id" > "$DATA_DIR/state.crisium"
+fi
+
 # The template must come from this image's emulator release: another release's machine has another
 # MARCHID (and stored-machine format), which the on-chain step verifier would not accept either.
 want_marchid=$(lua5.4 -e 'print(require("cartesi").MARCHID)')

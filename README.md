@@ -198,6 +198,12 @@ Everything it keeps lives in `/data` (template, checkpoints, state, `alerts.json
 volume there and a restart resumes where it stopped. crisium keeps only the newest finished epoch's files
 (`--keep-epochs=1`), so the volume stays a few times the template's size.
 
+**An image with another crisium commit clears `/data/state` at its first start** and keeps the rest of the
+volume. That directory holds only crisium's own files for the open epochs, and a crisium commit does not
+always read what another wrote (it stops with `unsupported epoch state version`). crisium then starts from
+the checkpoints: it runs the open epoch's inputs again, and reports again the anomalies that are still
+there. The commit that wrote the state is recorded in `/data/state.crisium`.
+
 The healthcheck (`sentinel/healthcheck.sh`) asks crisium's `/livez` (`--health-check-address`, on
 `127.0.0.1` only), which answers while crisium's loop keeps turning. crisium answers between turns, and a
 turn that replays a large input can take a while, so the probe waits up to 25 seconds. The healthcheck also
@@ -289,6 +295,10 @@ the first start caught up in about 5 minutes, the data volume took about 6 GB (e
 - **A restart repeats the active alarms:** crisium remembers what it reported in memory only.
 - **`falling_behind_inputs` and `falling_behind_dispute`** are warnings about the sentinel's own machine
   being slow, not about the application: while it is behind, its other alarms come late.
+- **`falling_behind_inputs` once after a start is expected** when the open epoch already has many inputs:
+  crisium reports it `BACKLOG_BLOCKS` after it received them and goes on running them. It reports once
+  each time it falls behind and does not say when it caught up. On a local chain, 400 inputs took under
+  four minutes.
 
 ## Fly.io
 

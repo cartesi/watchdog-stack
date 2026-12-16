@@ -170,8 +170,9 @@ local KINDS = {
     falling_behind_inputs = {
         severity = "warn", recipients = SELF, foreclosure = false,
         summary = "crisium has not run an input it received many blocks ago.",
-        action = "The replay is behind the chain, so later alarms come late. Check the host's capacity and "
-            .. "whether crisium is stuck on one input.",
+        action = "Expected once after a start or a long stop, while crisium runs the inputs it missed: it "
+            .. "reports once and does not say when it caught up. Until then its other alarms come late. "
+            .. "Without a restart, check the host's capacity and whether crisium is stuck on one input.",
     },
     falling_behind_dispute = {
         severity = "warn", recipients = SELF, foreclosure = false,

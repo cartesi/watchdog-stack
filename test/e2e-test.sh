@@ -10,9 +10,11 @@
 #   4. three inputs are processed in epoch 1;
 #   5. a restart resumes: the template is not downloaded again, and a fourth input is processed after the
 #      first three;
-#   6. nobody joins epoch 0's tournament: action_overdue, then unjoined_claim, reach alerts.jsonl through the
+#   6. the volume as another crisium commit left it: the state is cleared, the checkpoints and the template
+#      are kept, and a fifth input is processed after the first four;
+#   7. nobody joins epoch 0's tournament: action_overdue, then unjoined_claim, reach alerts.jsonl through the
 #      handler;
-#   7. a second application names another template hash: the sentinel stops and says so.
+#   8. a second application names another template hash: the sentinel stops and says so.
 set -euo pipefail
 IMAGE=${1:?usage: e2e-test.sh IMAGE DEVNET_DIR}
 DEVNET=$(cd "${2:?usage: e2e-test.sh IMAGE DEVNET_DIR}" && pwd)
@@ -122,6 +124,28 @@ wait_for 180 logs_have "$NAME" "Epoch 1: processed confirmed InputAdded 3." \
     || fail "the input sent after the restart was not processed as epoch 1's fourth"
 wait_for 120 docker exec "$NAME" /opt/watchdog-stack/sentinel/healthcheck.sh || fail "not healthy after the restart"
 echo "ok: resumed after a restart, with the same template, and processed a fourth input"
+
+echo "== another crisium"
+docker stop "$NAME" >/dev/null
+# The volume as another crisium commit left it: the record names that commit, and the state has a version this
+# crisium refuses (it would stop with "unsupported epoch state version").
+docker run --rm --volumes-from "$NAME" --entrypoint sh "$IMAGE" -c '
+    set -e
+    printf 0000000000000000000000000000000000000000 > /data/state.crisium
+    for f in /data/state/epoch-*/state.json; do sed -i -E "s/\"version\": *[0-9]+/\"version\": 1/" "$f"; done
+    grep -q "\"version\": 1" /data/state/epoch-1/state.json' || fail "could not age the state on the volume"
+docker start "$NAME" >/dev/null
+started_again() { [ "$(count_logs "starting crisium")" -ge 3 ]; }
+wait_for 120 started_again || fail "crisium did not start on a state of another crisium commit"
+logs_have "$NAME" "clearing its state, keeping the checkpoints" || fail "the state of another crisium commit was not cleared"
+[ "$(count_logs "downloading the template")" = 1 ] || fail "the template was downloaded again with another crisium commit"
+cast send -r "$RPC" --private-key "$USER_KEY" "$INPUT_BOX" 'addInput(address,bytes)(bytes32)' "$APP" \
+    "0x$(printf '%s\n' '2^65' | od -An -tx1 | tr -d ' \n')" >/dev/null
+wait_for 180 logs_have "$NAME" "Epoch 1: processed confirmed InputAdded 4." \
+    || fail "the input sent after the state was cleared was not processed as epoch 1's fifth"
+wait_for 120 docker exec "$NAME" /opt/watchdog-stack/sentinel/healthcheck.sh || fail "not healthy after the state was cleared"
+[ "$(docker inspect -f '{{.State.Status}}' "$NAME")" = running ] || fail "the sentinel stopped after the state was cleared"
+echo "ok: another crisium commit's state was cleared, and a fifth input was processed"
 
 echo "== nobody joins"
 alarm() { docker exec "$NAME" grep -q '"kind":"unjoined_claim"' /data/alerts.jsonl; }
