@@ -287,8 +287,8 @@ the first start caught up in about 5 minutes, the data volume took about 6 GB (e
   Ethereum and Sepolia. An alarm about an input does not come sooner than that.
 - **Polling:** set `POLL_INTERVAL` to the block time.
 - **A restart repeats the active alarms:** crisium remembers what it reported in memory only.
-- **`falling_behind_inputs` and `falling_behind_dispute`** go to the log only: they are about the sentinel's
-  own machine being slow, not about the application.
+- **`falling_behind_inputs` and `falling_behind_dispute`** are warnings about the sentinel's own machine
+  being slow, not about the application: while it is behind, its other alarms come late.
 
 ## Fly.io
 
