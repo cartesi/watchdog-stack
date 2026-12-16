@@ -46,12 +46,12 @@ ARG WATCHDOG_STACK_VERSION=dev
 RUN --mount=type=bind,from=crisium,source=/machine-emulator.deb,target=/tmp/machine-emulator.deb \
     apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl tini lua5.4 lua-dkjson lua-socket python3 /tmp/machine-emulator.deb \
+        ca-certificates curl tini lua5.4 lua-dkjson lua-socket lua-sec python3 /tmp/machine-emulator.deb \
     && rm -rf /var/lib/apt/lists/* \
     && cartesi-machine --version | head -1
 
 COPY --from=crisium /stage/usr/ /usr/
-COPY handler/crisium_alerts.lua /opt/watchdog-stack/handler/
+COPY handler/crisium_alerts.lua handler/crisium_outputs.lua /opt/watchdog-stack/handler/
 COPY sentinel/ /opt/watchdog-stack/sentinel/
 
 # The crisium command puts its own modules first in LUA_PATH_5_4 and keeps what is already there, so the
@@ -67,5 +67,5 @@ RUN useradd --system --create-home --home-dir /home/sentinel sentinel \
     && crisium --version
 USER sentinel
 VOLUME /data
-HEALTHCHECK --interval=60s --timeout=10s --start-period=30m --retries=3 CMD ["/opt/watchdog-stack/sentinel/healthcheck.sh"]
+HEALTHCHECK --interval=60s --timeout=30s --start-period=30m --retries=3 CMD ["/opt/watchdog-stack/sentinel/healthcheck.sh"]
 ENTRYPOINT ["tini", "--", "/opt/watchdog-stack/sentinel/entrypoint.sh"]

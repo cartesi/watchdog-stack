@@ -1,9 +1,11 @@
 -- crisium_alerts: an --anomaly-handler module for crisium (cartesi/crisium). crisium calls the function
--- this module returns with (kind, message)
--- for every anomaly, synchronously, inside a pass, so it must return quickly. This handler:
+-- this module returns with one table per anomaly (its kind, label, epoch_number, message and the fields of
+-- its kind), synchronously, inside a pass, so it must return quickly. The checks that run outside crisium
+-- call it with (kind, message). This handler:
 --
 --   1. classifies the anomaly (severity, recipients, a summary and a suggested action);
---   2. parses the subject out of the message (epoch, tournament, input, block, hashes);
+--   2. takes the subject from the anomaly's fields, or parses it out of the message (epoch, tournament,
+--      input, block, hashes);
 --   3. drops a repeat of the same kind and subject within a time window;
 --   4. appends one JSON line per anomaly to a file;
 --   5. optionally posts it to a Discord or Slack webhook, in the background, never waiting for it:
@@ -154,19 +156,27 @@ local KINDS = {
         summary = "An action without a window (staging, acceptance, bond recovery) is overdue.",
         action = "Settlement is stalled, not wrong. Restore a sender or call it from another account.",
     },
+    action_overdue = {
+        severity = "operator", recipients = DEFENDERS, foreclosure = false,
+        summary = "An honest join or move is still missing past the time a validator needs for it.",
+        action = "Its window is still open. Check that a validator is up, synced and funded, and that its "
+            .. "transactions land; start a standby player if not.",
+    },
     sentry_claim_missing = {
         severity = "warn", recipients = OPERATOR, foreclosure = false,
-        summary = "A registered sentry has not voted on a staged epoch.",
+        summary = "A registered sentry has not claimed a sealed epoch.",
         action = "No early acceptance; acceptance after the staging period is not vetoed.",
     },
-    -- Log only for now: crisium reports it for any two inputs pending at a new block in an epoch with fewer
-    -- than 32 inputs (cartesi/crisium#19), which a batch of inputs that became final together already is.
-    -- Back to warn when crisium reports it by delay (issue #9 of watchdog-stack).
-    falling_behind = {
-        severity = "self", recipients = SELF, foreclosure = false,
-        summary = "crisium has more pending inputs than its machine cache spans.",
-        action = "Usually a batch of inputs that became final together. If it comes with late alarms, "
-            .. "check the host's capacity.",
+    falling_behind_inputs = {
+        severity = "warn", recipients = SELF, foreclosure = false,
+        summary = "crisium has not run an input it received many blocks ago.",
+        action = "The replay is behind the chain, so later alarms come late. Check the host's capacity and "
+            .. "whether crisium is stuck on one input.",
+    },
+    falling_behind_dispute = {
+        severity = "warn", recipients = SELF, foreclosure = false,
+        summary = "crisium took longer than Dave's budget to build a commitment or a move.",
+        action = "A validator this slow would lose clock time in a dispute. Check the host's capacity.",
     },
     fee_ceiling = {
         severity = "self", recipients = SELF, foreclosure = false,
@@ -241,7 +251,7 @@ local function refine(kind, rule, subject)
     if not job then
         return rule
     end
-    if kind == "stalled_action" and job == "tryRecoveringBond" then
+    if (kind == "stalled_action" or kind == "action_overdue") and job == "tryRecoveringBond" then
         local r = {}
         for k, v in pairs(rule) do
             r[k] = v
@@ -258,6 +268,8 @@ local HASH = "0x" .. string.rep("%x", 64)
 local function parse(message)
     local s = {}
     s.job, s.address = message:match("^(%a+) at (0x%x+)")
+    -- crisium's sentinel reports: "at epoch 3, tournament 0x...: joinTournament: its window closes ..."
+    s.job = s.job or message:match("^at [^:]-: (%a+): ")
     s.epoch = message:match("epoch (%d+)")
     s.tournament = message:match("tournament (0x%x+)") or message:match("^at (0x%x+)")
     s.input = message:match("input (%d+)")
@@ -507,9 +519,23 @@ local function post(alarm)
     os.execute(cmd)
 end
 
+-- The fields crisium gives with an anomaly, by the name the alarm's subject uses. They replace what the
+-- message parsing found, which stays for the callers that have only a message.
+local FIELDS = {
+    epoch = "epoch_number", input = "input_index", output = "input_output_offset", tournament = "tournament",
+    job = "action", nonce = "nonce", sentry = "sentry_address", sentry_id = "sentry_id",
+    submitter = "submitter", budget = "budget", waited_blocks = "waited_blocks",
+    pending_inputs = "pending_input_count",
+}
+
 local seen = {}
 
 local function handle(kind, message)
+    local anomaly
+    if type(kind) == "table" then
+        anomaly = kind
+        kind, message = tostring(anomaly.kind), anomaly.message or anomaly.detail
+    end
     message = tostring(message or "")
     local now = os.time()
     if config.dedupe_seconds > 0 then
@@ -521,6 +547,17 @@ local function handle(kind, message)
         seen[key] = now
     end
     local subject = parse(message)
+    if anomaly then
+        for name, field in pairs(FIELDS) do
+            if anomaly[field] ~= nil then
+                subject[name] = tostring(anomaly[field])
+            end
+        end
+        local block = anomaly.deadline_block or anomaly.due_block
+        if block then
+            subject.block = tostring(block)
+        end
+    end
     if next(subject) == nil then
         subject = nil
     end

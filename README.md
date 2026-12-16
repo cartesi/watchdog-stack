@@ -37,8 +37,10 @@ action to each. On the webhook, each alarm is a colored embed (Discord) or attac
 | A wrong result is staged (state hash or outputs root differs from the replay) | `staged_tournament_result_mismatch` |
 | A sentry votes a different state, or has not voted | `sentry_claim_mismatch`, `sentry_claim_missing` |
 | A move the honest side must make is still missing near its window's end, or the window closed | `deadline_near`, `missed_deadline` |
+| A join or a move is still missing past the time a validator needs for it, with its window still open | `action_overdue` |
 | A move without a window (staging, acceptance, cleanup) is overdue | `stalled_action` |
 | The honest claim was never joined | `unjoined_claim` |
+| crisium itself is late: an input waited too long to run, or a dispute computation ran past its budget | `falling_behind_inputs`, `falling_behind_dispute` |
 | The machine wrote an outputs root that differs from its outputs | `outputs_merkle_root_mismatch` |
 | The replay stopped (halt, exception, cycle limit) | `execution_stopped` |
 | An oversized output or a delegate-call voucher was emitted | `oversized_output`, `delegate_call_voucher` |
@@ -138,7 +140,7 @@ There are three ways to hand the tarball over:
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `RPC_URL` | yes | Ethereum JSON-RPC, `http://` or `https://`. It must serve `eth_getLogs` and `finalized` blocks. crisium's own client speaks plain HTTP only, so for `https://` the container runs a local TLS proxy (`sentinel/rpc-proxy.py`) that verifies the provider's certificate and never logs the URL. |
+| `RPC_URL` | yes | Ethereum JSON-RPC, `http://` or `https://`. It must serve `eth_getLogs` and `finalized` blocks. crisium reads it from its environment (`CRISIUM_RPC`), so the URL, which may carry an API key, is not on its command line and is never logged. |
 | `APPLICATION` | yes | The application contract. Its consensus, tournament factory and template hash are read from it. |
 | `TEMPLATE_URL` | yes | A `.tar.gz` of the application's template, as an `https://`, `http://` or `file://` URL. See "The template". |
 | `TEMPLATE_SHA256` | recommended | The tarball's SHA-256. If it differs, the container stops before running anything. |
@@ -150,8 +152,11 @@ There are three ways to hand the tarball over:
 | `CRISIUM_ALERTS_MENTION` | no | Text posted above guardian alarms, for example a Discord role mention `<@&ROLE_ID>`. |
 | `WS_URL` | no | The provider's WebSocket endpoint, which pushes new heads, instead of polling. |
 | `WARNING_BLOCKS`, `FIRST_EPOCH`, `POLL_INTERVAL` | no | crisium's `--warning-blocks`, `--first-epoch` and `--poll-interval`. Set `POLL_INTERVAL` to the chain's block time (12 on Ethereum and Sepolia): the default of 1 second spends provider quota for nothing. |
+| `BACKLOG_BLOCKS` | no | crisium's `--backlog-blocks` (default 64): an input not run after that many blocks gives `falling_behind_inputs`, and the root join and each sentry's claim are expected within that many blocks plus one response budget after the seal is final. |
+| `OUTPUTS_LOG` | no | A file, for example `/data/outputs.jsonl`, where each output of each accepted input goes as one JSON line (crisium's `--output-handler`, `handler/crisium_outputs.lua`). |
 | `CRISIUM_ARGS` | no | Any other crisium options, separated by spaces. |
-| `STATUS_MAX_AGE` | no | Healthcheck limit, in seconds without a finished pass (default 300). |
+| `STATUS_MAX_AGE` | no | Healthcheck limit for `chainwatch` and the voucher rules, in seconds without a finished poll (default 300). |
+| `HEALTH_PORT` | no | The local port where crisium answers `/livez` for the healthcheck (default 8081). |
 | `RPC_URL_2` | no | A second provider for `chainwatch`: tells a stuck RPC from a stopped chain, and gives `rpc_behind`. Never logged; alarms name its host only. |
 | `SIGNER_ADDRESS` | no | The defenders' signer addresses (the sling's), separated by commas. Without it there is no balance check. |
 | `SIGNER_MIN_BALANCE` | no | A fixed limit in ETH, instead of one bond plus the gas reserve. |
@@ -189,14 +194,15 @@ through. The entrypoint fills in four of them:
    epoch 0 until it reaches the chain. On an application with many epochs this first catch-up takes a
    while; the healthcheck's start period is 30 minutes.
 
-Everything it keeps lives in `/data` (template, checkpoints, state, `alerts.jsonl`, `status.json`). Mount a
+Everything it keeps lives in `/data` (template, checkpoints, state, `alerts.jsonl`). Mount a
 volume there and a restart resumes where it stopped. crisium keeps only the newest finished epoch's files
 (`--keep-epochs=1`), so the volume stays a few times the template's size.
 
-The healthcheck (`sentinel/healthcheck.sh`) fails when `status.json` is older than `STATUS_MAX_AGE`. crisium
-rewrites it after every pass, so a stuck process or an unreachable RPC turns the container unhealthy. It
-also fails when `chainwatch.status`, which `chainwatch` rewrites after every poll, is older than that, and
-the same for `voucherwatch.status` when the voucher rules run.
+The healthcheck (`sentinel/healthcheck.sh`) asks crisium's `/livez` (`--health-check-address`, on
+`127.0.0.1` only), which answers while crisium's loop keeps turning. crisium answers between turns, and a
+turn that replays a large input can take a while, so the probe waits up to 25 seconds. The healthcheck also
+fails when `chainwatch.status`, which `chainwatch` rewrites after every poll, is older than
+`STATUS_MAX_AGE`, and the same for `voucherwatch.status` when the voucher rules run.
 
 ## Versions
 
@@ -281,7 +287,8 @@ the first start caught up in about 5 minutes, the data volume took about 6 GB (e
   Ethereum and Sepolia. An alarm about an input does not come sooner than that.
 - **Polling:** set `POLL_INTERVAL` to the block time.
 - **A restart repeats the active alarms:** crisium remembers what it reported in memory only.
-- **`falling_behind`** goes to the log only: crisium reports it for a batch of two inputs, not for a delay.
+- **`falling_behind_inputs` and `falling_behind_dispute`** go to the log only: they are about the sentinel's
+  own machine being slow, not about the application.
 
 ## Fly.io
 
@@ -358,7 +365,7 @@ Manager. Run one task per application and never two against the same volume.
 | `Dockerfile` | Image: crisium from the submodule, the emulator release it pins, handler, entrypoint |
 | `sentinel/entrypoint.sh` | Downloads the template, runs the preflight, starts `chainwatch`, the voucher rules and crisium |
 | `sentinel/preflight.lua` | Reads the application's template hash and checks the template against it; fails on a wrong RPC, address or template |
-| `sentinel/healthcheck.sh` | Healthy while `status.json`, `chainwatch.status` and `voucherwatch.status` keep being rewritten |
+| `sentinel/healthcheck.sh` | Healthy while crisium answers `/livez` and `chainwatch.status` and `voucherwatch.status` keep being rewritten |
 | `sentinel/chainwatch.py`, `sentinel/emit.lua` | RPC head age, second RPC, signer balances; alarms through the handler |
 | `sentinel/voucherwatch.py` | The voucher rules over a rollups node's outputs; alarms through the handler |
 | `rules/vouchers.example.toml` | An example rules file |
@@ -373,7 +380,7 @@ Manager. Run one task per application and never two against the same volume.
 | `compose.yaml`, `.env.example` | Docker Compose deployment |
 | `deploy/fly/fly.toml` | Fly.io deployment |
 | `crisium/` | Submodule: [cartesi/crisium](https://github.com/cartesi/crisium) |
-| `handler/` | The anomaly handler (`crisium_alerts.lua`) and its tests (`sh handler/test.sh`, needs `lua5.4`, `python3`, `curl`) |
+| `handler/` | The anomaly handler (`crisium_alerts.lua`), the output handler behind `OUTPUTS_LOG` (`crisium_outputs.lua`), and the anomaly handler's tests (`sh handler/test.sh`, needs `lua5.4`, `python3`, `curl`) |
 
 ## Tested
 
