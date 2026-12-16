@@ -8,9 +8,13 @@
 #   2. deploys an application for that template through the DaveAppFactory, and serves the template;
 #   3. the sentinel starts: preflight, epoch-0 checkpoint from the template, healthy;
 #   4. three inputs are processed in epoch 1;
-#   5. a restart resumes: the template is not downloaded again and the inputs are still there;
-#   6. nobody joins epoch 0's tournament: unjoined_claim reaches alerts.jsonl through the handler;
-#   7. a second application names another template hash: the sentinel stops and says so.
+#   5. a restart resumes: the template is not downloaded again, and a fourth input is processed after the
+#      first three;
+#   6. the volume as another crisium commit left it: the state is cleared, the checkpoints and the template
+#      are kept, and a fifth input is processed after the first four;
+#   7. nobody joins epoch 0's tournament: action_overdue, then unjoined_claim, reach alerts.jsonl through the
+#      handler;
+#   8. a second application names another template hash: the sentinel stops and says so.
 set -euo pipefail
 IMAGE=${1:?usage: e2e-test.sh IMAGE DEVNET_DIR}
 DEVNET=$(cd "${2:?usage: e2e-test.sh IMAGE DEVNET_DIR}" && pwd)
@@ -100,9 +104,9 @@ for payload in '6*2^1024 + 3*2^512' 'invalid input' '2^2048'; do
     cast send -r "$RPC" --private-key "$USER_KEY" "$INPUT_BOX" 'addInput(address,bytes)(bytes32)' "$APP" \
         "0x$(printf '%s\n' "$payload" | od -An -tx1 | tr -d ' \n')" >/dev/null
 done
+# three_inputs: crisium logged each of epoch 1's three inputs as processed.
 three_inputs() {
-    docker exec "$NAME" cat /data/status.json \
-        | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["epochs"]["1"]["inputs"] == 3 else 1)'
+    for i in 0 1 2; do logs_have "$NAME" "Epoch 1: processed confirmed InputAdded $i." || return 1; done
 }
 wait_for 180 three_inputs || fail "epoch 1 does not show three inputs"
 echo "ok: three inputs processed in epoch 1"
@@ -114,9 +118,34 @@ count_logs() { docker logs "$NAME" 2>&1 | grep -cF -- "$1" || true; }
 restarted() { [ "$(count_logs "starting crisium")" -ge 2 ]; }
 wait_for 120 restarted || fail "crisium did not start again after the restart"
 [ "$(count_logs "downloading the template")" = 1 ] || fail "the template was downloaded again after the restart"
-wait_for 120 three_inputs || fail "epoch 1 lost its inputs across the restart"
+cast send -r "$RPC" --private-key "$USER_KEY" "$INPUT_BOX" 'addInput(address,bytes)(bytes32)' "$APP" \
+    "0x$(printf '%s\n' '2^64' | od -An -tx1 | tr -d ' \n')" >/dev/null
+wait_for 180 logs_have "$NAME" "Epoch 1: processed confirmed InputAdded 3." \
+    || fail "the input sent after the restart was not processed as epoch 1's fourth"
 wait_for 120 docker exec "$NAME" /opt/watchdog-stack/sentinel/healthcheck.sh || fail "not healthy after the restart"
-echo "ok: resumed after a restart, with the same template and inputs"
+echo "ok: resumed after a restart, with the same template, and processed a fourth input"
+
+echo "== another crisium"
+docker stop "$NAME" >/dev/null
+# The volume as another crisium commit left it: the record names that commit, and the state has a version this
+# crisium refuses (it would stop with "unsupported epoch state version").
+docker run --rm --volumes-from "$NAME" --entrypoint sh "$IMAGE" -c '
+    set -e
+    printf 0000000000000000000000000000000000000000 > /data/state.crisium
+    for f in /data/state/epoch-*/state.json; do sed -i -E "s/\"version\": *[0-9]+/\"version\": 1/" "$f"; done
+    grep -q "\"version\": 1" /data/state/epoch-1/state.json' || fail "could not age the state on the volume"
+docker start "$NAME" >/dev/null
+started_again() { [ "$(count_logs "starting crisium")" -ge 3 ]; }
+wait_for 120 started_again || fail "crisium did not start on a state of another crisium commit"
+logs_have "$NAME" "clearing its state, keeping the checkpoints" || fail "the state of another crisium commit was not cleared"
+[ "$(count_logs "downloading the template")" = 1 ] || fail "the template was downloaded again with another crisium commit"
+cast send -r "$RPC" --private-key "$USER_KEY" "$INPUT_BOX" 'addInput(address,bytes)(bytes32)' "$APP" \
+    "0x$(printf '%s\n' '2^65' | od -An -tx1 | tr -d ' \n')" >/dev/null
+wait_for 180 logs_have "$NAME" "Epoch 1: processed confirmed InputAdded 4." \
+    || fail "the input sent after the state was cleared was not processed as epoch 1's fifth"
+wait_for 120 docker exec "$NAME" /opt/watchdog-stack/sentinel/healthcheck.sh || fail "not healthy after the state was cleared"
+[ "$(docker inspect -f '{{.State.Status}}' "$NAME")" = running ] || fail "the sentinel stopped after the state was cleared"
+echo "ok: another crisium commit's state was cleared, and a fifth input was processed"
 
 echo "== nobody joins"
 alarm() { docker exec "$NAME" grep -q '"kind":"unjoined_claim"' /data/alerts.jsonl; }
@@ -126,6 +155,8 @@ until alarm 2>/dev/null; do
     cast rpc -r "$RPC" anvil_mine 0x64 >/dev/null
     sleep 5
 done
+docker exec "$NAME" grep -q '"kind":"action_overdue"' /data/alerts.jsonl \
+    || fail "no action_overdue before the joining window closed"
 docker exec "$NAME" grep '"kind":"unjoined_claim"' /data/alerts.jsonl \
     | python3 -c 'import json,sys; a=json.loads(sys.stdin.read().splitlines()[0]); assert a["severity"] and a["source"] == "crisium sentinel (e2e)", a'
 echo "ok: unjoined_claim at block $(cast block-number -r "$RPC")"

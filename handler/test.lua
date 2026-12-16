@@ -34,7 +34,12 @@ local cases = {
     { "stalled_action", "stageTournamentResult at " .. T .. ": due since block 140", "warn", false },
     { "stalled_action", "tryRecoveringBond at " .. T .. ": due since block 150", "self", false },
     { "sentry_claim_missing", "at epoch 3: sentry " .. T .. " (ID 0) has not submitted a claim", "warn", false },
-    { "falling_behind", "at input 9: 40 inputs pending", "self", false },
+    { "falling_behind_inputs", "at epoch 3, input 9: 40 inputs pending, the oldest received 70 blocks ago",
+        "warn", false },
+    { "falling_behind_dispute", "at epoch 3, tournament " .. T .. ": join ran for 9 blocks, budget 8", "warn", false },
+    { "action_overdue",
+        "at epoch 3, tournament " .. T .. ": joinTournament: due since block 100, past its budget of 80 blocks",
+        "operator", false },
     { "fee_ceiling", "at nonce 4", "self", false },
     { "insufficient_funds", "at nonce 4: needs 10 wei, has 1 wei", "self", false },
     { "rpc_unreachable", "crisium's RPC (rpc.example) gave no answer to 2 polls in a row: Connection refused",
@@ -60,13 +65,24 @@ end
 handle("deadline_near", "advanceMatch at " .. T .. ": its window closes at block 121")
 handle("execution_stopped", "at input 4: halted")
 handle("execution_stopped", "at input 5: halted")
+-- crisium's own call: one table per anomaly. Its fields are the subject, whatever the message says.
+handle({
+    kind = "action_overdue", label = "sentinel", epoch_number = 12, tournament = T, action = "joinTournament",
+    due_block = 500, budget = 80, detail = "joinTournament: due since block 500, past its budget of 80 blocks",
+    message = "at epoch 12, tournament " .. T .. ": joinTournament: due since block 500, past its budget of 80 blocks",
+})
+handle({
+    kind = "stalled_action", label = "sentinel", epoch_number = 12, tournament = T, action = "tryRecoveringBond",
+    due_block = 600, detail = "tryRecoveringBond: due since block 600",
+    message = "at epoch 12, tournament " .. T .. ": tryRecoveringBond: due since block 600",
+})
 local elapsed = os.clock() - t0
 
 local lines = {}
 for line in io.lines(log) do
     lines[#lines + 1] = line
 end
-local expected = #cases + 1 -- the input 5 report is new; the two repeats are dropped
+local expected = #cases + 3 -- the input 5 report is new, the two tables too; the two repeats are dropped
 assert(#lines == expected, string.format("expected %d lines, got %d", expected, #lines))
 
 local failures = 0
@@ -87,7 +103,12 @@ for i, c in ipairs(cases) do
 end
 assert(lines[1]:find('"epoch":"3"', 1, true) and lines[1]:find(H1, 1, true), "subject parsing")
 assert(lines[14]:find('"job":"advanceMatch"', 1, true) and lines[14]:find('"block":"120"', 1, true), "job parsing")
-assert(lines[#lines]:find('"input":"5"', 1, true), "distinct input kept")
+assert(lines[#lines - 2]:find('"input":"5"', 1, true), "distinct input kept")
+local overdue, recovery = lines[#lines - 1], lines[#lines]
+assert(overdue:find('"epoch":"12"', 1, true) and overdue:find('"job":"joinTournament"', 1, true)
+    and overdue:find('"block":"500"', 1, true) and overdue:find('"budget":"80"', 1, true)
+    and overdue:find('"severity":"operator"', 1, true), "subject from an anomaly table")
+assert(recovery:find('"severity":"self"', 1, true), "an overdue bond recovery stays in the log")
 assert(not lines[7]:find('"rts"', 1, true), "no internal references in alarms")
 for _, l in ipairs(lines) do
     if l:find('"kind":"signer_low_balance"', 1, true) then
@@ -99,4 +120,4 @@ if runbook and runbook ~= "" then
     assert(lines[1]:find('"runbook":"https://runbook.example/', 1, true), "runbook link per kind")
 end
 assert(failures == 0, failures .. " case(s) failed")
-print(string.format("ok: %d cases, %d lines, %.1f ms CPU for %d calls", #cases, #lines, elapsed * 1000, #cases + 3))
+print(string.format("ok: %d cases, %d lines, %.1f ms CPU for %d calls", #cases, #lines, elapsed * 1000, #cases + 5))

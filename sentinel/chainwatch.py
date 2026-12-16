@@ -61,7 +61,7 @@ class RPCError(Exception):
 
 def rpc(url, method, params):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-    req = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+    req = urllib.request.Request(url, body, {"Content-Type": "application/json", "User-Agent": "watchdog-stack"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             out = json.load(r)
@@ -97,7 +97,7 @@ def gwei(wei):
 class Watch:
     def __init__(self):
         self.rpc = os.environ["CHAIN_RPC"]
-        # With an https:// provider CHAIN_RPC is the local proxy: alarms name the provider instead.
+        # Alarms name the provider's host, never its URL, which may carry an API key.
         self.rpc_name = os.environ.get("CHAIN_RPC_NAME", "").strip() or host(self.rpc)
         self.rpc2 = os.environ.get("RPC_URL_2", "").strip() or None
         self.app = os.environ.get("APPLICATION", "").strip()

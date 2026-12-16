@@ -51,6 +51,24 @@ if [ ! -f "$template/config.json" ] || [ "$(cat "$DATA_DIR/template.source" 2>/d
     printf '%s' "$source_id" > "$DATA_DIR/template.source"
 fi
 
+# crisium's state directory (--state) holds only what crisium writes: each open epoch's machine, trees and
+# progress. A crisium commit does not always read what another wrote: it stops with "unsupported epoch state
+# version". So a changed crisium starts from the checkpoints, which are kept: it runs the open epoch's inputs
+# again and reports the anomalies that are still there again. A volume with state and no record of the
+# commit was written before this check existed. An image built without CRISIUM_COMMIT skips the check.
+crisium_id="${CRISIUM_COMMIT:-unknown}"
+state_id=$(cat "$DATA_DIR/state.crisium" 2>/dev/null || true)
+if [ "$crisium_id" != unknown ] && [ "$state_id" != "$crisium_id" ]; then
+    if [ -n "$(ls -A "$state")" ]; then
+        log "crisium changed (${state_id:-not recorded} -> $crisium_id): clearing its state, keeping the checkpoints"
+        rm -rf "$state"
+        mkdir -p "$state"
+    fi
+    # What the --status-file of earlier releases left; nothing reads it now.
+    rm -f "$DATA_DIR/status.json"
+    printf '%s' "$crisium_id" > "$DATA_DIR/state.crisium"
+fi
+
 # The template must come from this image's emulator release: another release's machine has another
 # MARCHID (and stored-machine format), which the on-chain step verifier would not accept either.
 want_marchid=$(lua5.4 -e 'print(require("cartesi").MARCHID)')
@@ -59,24 +77,15 @@ if [ -n "$got_marchid" ] && [ "$got_marchid" != "$want_marchid" ]; then
     fail "the template was built for MARCHID $got_marchid, but this image runs machine-emulator ${EMULATOR_VERSION:-?} (MARCHID $want_marchid). crisium needs the application built and deployed for this emulator release."
 fi
 
-# crisium's RPC client speaks plain http:// only. For an https:// provider, a local proxy forwards
-# its requests over TLS (sentinel/rpc-proxy.py); the provider URL, which may carry an API key, stays in
-# the environment and is never logged.
-crisium_rpc="$RPC_URL"
+# crisium reaches an https:// provider itself (LuaSec). The provider URL, which may carry an API key, goes to
+# crisium in CRISIUM_RPC and not on its command line, and is never logged.
 case "$RPC_URL" in
-https://*)
-    proxy_port="${RPC_PROXY_PORT:-8545}"
-    python3 "$SENTINEL/rpc-proxy.py" "$proxy_port" &
-    crisium_rpc="http://127.0.0.1:$proxy_port/"
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        curl -s -o /dev/null -X POST -H 'Content-Type: application/json' \
-            --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "$crisium_rpc" && break
-        sleep 1
-    done
-    ;;
-http://*) ;;
+http://* | https://*) ;;
 *) fail "RPC_URL must start with http:// or https://" ;;
 esac
+crisium_rpc="$RPC_URL"
+export CRISIUM_RPC="$RPC_URL"
+[ -n "${WS_URL:-}" ] && export CRISIUM_WS="$WS_URL"
 
 # The preflight also checks that the template is the application's, once per template and application.
 log "preflight: application $APPLICATION"
@@ -91,10 +100,15 @@ export CRISIUM_ALERTS_VERSION="${CRISIUM_ALERTS_VERSION:-watchdog-stack ${WATCHD
 export CRISIUM_ALERTS_TEMPLATE_HASH="${CRISIUM_ALERTS_TEMPLATE_HASH:-$template_hash}"
 export CRISIUM_ALERTS_PROVIDER="${CRISIUM_ALERTS_PROVIDER:-$provider}"
 
-set -- --rpc="$crisium_rpc" --application="$APPLICATION" --state="$state" --checkpoints="$checkpoints" \
-    --template="$template" --label="$LABEL" --status-file="$DATA_DIR/status.json" \
+set -- --application="$APPLICATION" --state="$state" --checkpoints="$checkpoints" \
+    --template="$template" --label="$LABEL" --health-check-address="127.0.0.1:${HEALTH_PORT:-8081}" \
     --anomaly-handler=crisium_alerts "$@"
-[ -n "${WS_URL:-}" ] && set -- "$@" --ws="$WS_URL"
+# Each output of each accepted input, as crisium's replay gives it, one JSON line each (handler/crisium_outputs.lua).
+if [ -n "${OUTPUTS_LOG:-}" ]; then
+    export CRISIUM_OUTPUTS_LOG="$OUTPUTS_LOG"
+    set -- "$@" --output-handler=crisium_outputs
+fi
+[ -n "${BACKLOG_BLOCKS:-}" ] && set -- "$@" --backlog-blocks="$BACKLOG_BLOCKS"
 [ -n "${WARNING_BLOCKS:-}" ] && set -- "$@" --warning-blocks="$WARNING_BLOCKS"
 [ -n "${FIRST_EPOCH:-}" ] && set -- "$@" --first-epoch="$FIRST_EPOCH"
 [ -n "${POLL_INTERVAL:-}" ] && set -- "$@" --poll-interval="$POLL_INTERVAL"
